@@ -469,17 +469,19 @@ fn main_loop(
                 }
             );
 
-            process(
+            let outcome = process(
                 rpc,
                 db_pool,
                 &bitcoin_block,
                 &block_tx_fees,
-                &mut last_templates,
+                &last_templates,
                 pools.clone(),
                 pool_identification_config.clone(),
             );
 
-            last_templates.push_back(current_template);
+            // If we retry, the next iteration sees the same tip change and
+            // comes back here for the same missed block.
+            start_new_template_set(&mut last_templates, current_template, outcome);
             continue;
         }
 
@@ -511,15 +513,50 @@ fn main_loop(
             }
         );
 
-        process(
+        let outcome = process(
             rpc,
             db_pool,
             &bitcoin_block,
             &block_tx_fees,
-            &mut last_templates,
+            &last_templates,
             pools.clone(),
             pool_identification_config.clone(),
         );
+
+        // If we retry, the next iteration sees the same tip change and processes
+        // the block again. If another block arrives in the meantime, the missed
+        // block path picks up the block we retry.
+        start_new_template_set(&mut last_templates, current_template, outcome);
+    }
+}
+
+/// Tells the main loop what process() did with a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProcessOutcome {
+    /// The block was dealt with: either it was processed or processing failed
+    /// in a way that trying again wouldn't fix. The templates are used up.
+    Done,
+    /// Nothing was written to the database because we couldn't get a database
+    /// connection. Keep the templates so the block is processed again on the
+    /// next iteration. No extra pause is needed: getting a connection from the
+    /// pool already waits for the pool's connection timeout before failing.
+    RetryLater,
+}
+
+/// Updates the kept templates after process() returned. If the block was dealt
+/// with, the templates belong to it and we start over with the
+/// current_template. Otherwise, we keep them so the block is retried.
+fn start_new_template_set<T>(
+    last_templates: &mut VecDeque<T>,
+    current_template: T,
+    outcome: ProcessOutcome,
+) {
+    match outcome {
+        ProcessOutcome::Done => {
+            last_templates.clear();
+            last_templates.push_back(current_template);
+        }
+        ProcessOutcome::RetryLater => (),
     }
 }
 
@@ -528,10 +565,10 @@ fn process(
     db_pool: &db_pool::PgPool,
     bitcoin_block: &Block,
     block_tx_fees: &GetBlockTxFeesResult,
-    last_templates: &mut VecDeque<GetBlockTemplateResult>,
+    last_templates: &VecDeque<GetBlockTemplateResult>,
     pools: model::SharedPoolIDData,
     pool_identification_config: PoolIdentificationConfig,
-) {
+) -> ProcessOutcome {
     let block_tx_data = processing::build_block_tx_data(bitcoin_block, block_tx_fees);
 
     // For best possible comparison we want to compare a template and a block
@@ -600,9 +637,9 @@ fn process(
             match db_pool.get() {
                 Ok(c) => c,
                 Err(e) => {
-                    log::error!(target: LOG_TARGET_DBPOOL, "Could not get a connection from the connection pool. Skipping processing of block {}: {}", bitcoin_block.block_hash(), e);
+                    log::error!(target: LOG_TARGET_DBPOOL, "Could not get a connection from the connection pool. Retrying block {} on the next iteration: {}", bitcoin_block.block_hash(), e);
                     metrics::ERROR_DBPOOL.inc();
-                    return;
+                    return ProcessOutcome::RetryLater;
                 }
             }
         }
@@ -663,7 +700,7 @@ fn process(
         Ok(id) => id,
         Err(e) => {
             processing::log_processing_error(&format!("Could not insert the block into the database. Skipping the remaining processing. Error: {}", e));
-            return;
+            return ProcessOutcome::Done;
         }
     };
 
@@ -737,29 +774,29 @@ fn process(
         db::insert_transactions(transactions.values().cloned().collect(), &mut connection)
     {
         processing::log_processing_error(&format!("Could not insert the transactions into the database. Skipping the remaining processing. Unclean database state! Error: {}", e));
-        return;
+        return ProcessOutcome::Done;
     }
     if let Err(e) =
         db::insert_transactions_only_in_block(transactions_only_in_block, &mut connection)
     {
         processing::log_processing_error(&format!("Could not insert the transactions_only_in_block into the database. Skipping the remaining processing. Unclean database state! Error: {}", e));
-        return;
+        return ProcessOutcome::Done;
     }
     if let Err(e) =
         db::insert_transactions_only_in_template(transactions_only_in_template, &mut connection)
     {
         processing::log_processing_error(&format!("Could not insert the transactions_only_in_template into the database. Skipping the remaining processing. Unclean database state! Error: {}", e));
-        return;
+        return ProcessOutcome::Done;
     }
     if let Err(e) =
         db::insert_sanctioned_transaction_infos(sanctioned_transaction_infos, &mut connection)
     {
         processing::log_processing_error(&format!("Could not insert the sanctioned_transaction_infos into the database. Skipping the remaining processing. Unclean database state! Error: {}", e));
-        return;
+        return ProcessOutcome::Done;
     }
     if let Err(e) = db::insert_conflicting_transactions(conflicting_transactions, &mut connection) {
         processing::log_processing_error(&format!("Could not insert the conflicting_transactions into the database. Skipping the remaining processing. Unclean database state! Error: {}", e));
-        return;
+        return ProcessOutcome::Done;
     }
 
     let newly_sactioned_utxos =
@@ -768,7 +805,7 @@ fn process(
         log::info!(target: "sanctioned_utxos", "Inserting {} new sanctioned UTXOs into the database.", newly_sactioned_utxos.len());
         if let Err(e) = db::insert_sanctioned_utxos(&newly_sactioned_utxos, &mut connection) {
             processing::log_processing_error(&format!("Could not insert the newly_sactioned_utxos into the database. Skipping the remaining processing. Unclean database state! Error: {}", e));
-            return;
+            return ProcessOutcome::Done;
         }
     }
 
@@ -776,10 +813,10 @@ fn process(
         db::insert_debug_template_selection_infos(debug_template_selection_infos, &mut connection)
     {
         log::warn!(target: processing::LOG_TARGET_PROCESSING, "Could not insert the debug_template_selection_infos into the database. Non-critical. Error: {}", e);
-        return;
+        return ProcessOutcome::Done;
     }
 
-    last_templates.clear();
+    ProcessOutcome::Done
 }
 
 fn select_best_template_for_block(
@@ -1456,4 +1493,23 @@ fn mempool_age_seconds(
         failed_requests
     );
     txid_to_seconds_in_mempool
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_new_template_set_after_a_block_was_dealt_with() {
+        let mut last_templates: VecDeque<u32> = VecDeque::from(vec![1, 2, 3]);
+        start_new_template_set(&mut last_templates, 4, ProcessOutcome::Done);
+        assert_eq!(last_templates, VecDeque::from(vec![4]));
+    }
+
+    #[test]
+    fn keep_the_templates_when_a_block_is_retried() {
+        let mut last_templates: VecDeque<u32> = VecDeque::from(vec![1, 2, 3]);
+        start_new_template_set(&mut last_templates, 4, ProcessOutcome::RetryLater);
+        assert_eq!(last_templates, VecDeque::from(vec![1, 2, 3]));
+    }
 }
