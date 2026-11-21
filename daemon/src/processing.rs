@@ -971,31 +971,10 @@ pub fn build_conflicting_transactions(
                     conflicting_outpoints: RefCell::new(vec![*co]),
                 });
             }
-            1 => {
-                let c = existing_conficts_with_these_transactions.first().unwrap(); // We can unwrap here as we know there is a first (as there is exactly 1)
-
-                if !c
-                    .template_transactions
-                    .borrow()
-                    .contains(template_transaction)
-                {
-                    c.template_transactions
-                        .borrow_mut()
-                        .push((*template_transaction).clone());
-                }
-
-                if !c.block_transactions.borrow().contains(block_transaction) {
-                    c.block_transactions
-                        .borrow_mut()
-                        .push((*block_transaction).clone());
-                }
-
-                if !c.conflicting_outpoints.borrow().contains(co) {
-                    c.conflicting_outpoints.borrow_mut().push(*co);
-                }
-            }
+            // Merge the conflicts the transactions already appear in, the two
+            // transactions and the outpoint into the first of the conflicts.
             _ => {
-                let c = existing_conficts_with_these_transactions.first().unwrap(); // We can unwrap here as we know there are multiple
+                let c = existing_conficts_with_these_transactions.first().unwrap(); // We can unwrap here as we know there is at least one
 
                 let mut new_template_transactions: Vec<TxInfo> =
                     vec![(*template_transaction).clone()];
@@ -2316,6 +2295,55 @@ mod tests {
                 expected
             });
             assert_eq!(transactions.len(), 4);
+        }
+    }
+
+    #[test]
+    fn test_build_conflicting_transactions_are_stored_in_a_stable_order() {
+        // The conflicting outpoints are iterated in an arbitrary order, but
+        // what ends up in the database must not depend on that order: the
+        // transactions and outpoints of a conflict are stored sorted. Check
+        // one transaction conflicting with three transactions on the other
+        // side, both with the one in the template and with the one in the
+        // block, and repeat this a few times to cover the different orders.
+        let outpoints = [outpoint(1, 0), outpoint(2, 0), outpoint(3, 0)];
+        let one_tx = spending(&outpoints, 10_000);
+        let three_txs = [
+            spending(&[outpoints[0]], 20_000),
+            spending(&[outpoints[1]], 30_000),
+            spending(&[outpoints[2]], 40_000),
+        ];
+        let three_tx_refs: Vec<&Transaction> = three_txs.iter().collect();
+
+        // The txids sorted like the Txid type sorts them, in the byte order
+        // the database stores them in.
+        let sorted_txids = |txs: &[&Transaction]| -> Vec<Vec<u8>> {
+            let mut txs = txs.to_vec();
+            txs.sort_by_key(|tx| tx.compute_txid());
+            txs.iter().map(|tx| reversed_txid(tx)).collect()
+        };
+        let mut expected_outpoints = outpoints.to_vec();
+        expected_outpoints.sort();
+        let (expected_outpoint_txids, expected_outpoint_vouts): (Vec<Vec<u8>>, Vec<i32>) =
+            expected_outpoints
+                .into_iter()
+                .map(reversed_outpoint)
+                .unzip();
+
+        for (template_txs, block_txs) in [
+            (vec![&one_tx], three_tx_refs.clone()),
+            (three_tx_refs.clone(), vec![&one_tx]),
+        ] {
+            for _ in 0..20 {
+                let mut transactions: HashMap<Vec<u8>, shared_model::Transaction> = HashMap::new();
+                let sets = conflict_sets(&template_txs, &block_txs, &mut transactions);
+
+                assert_eq!(sets.len(), 1);
+                assert_eq!(sets[0].template_txids, sorted_txids(&template_txs));
+                assert_eq!(sets[0].block_txids, sorted_txids(&block_txs));
+                assert_eq!(sets[0].conflicting_outpoints_txids, expected_outpoint_txids);
+                assert_eq!(sets[0].conflicting_outpoints_vouts, expected_outpoint_vouts);
+            }
         }
     }
 
