@@ -1644,4 +1644,41 @@ mod tests {
     fn test_get_user_pass_without_auth() {
         assert_eq!(get_user_pass(&Auth::None).unwrap(), (None, None));
     }
+
+    #[test]
+    fn test_update_error_messages_show_the_cause() {
+        assert_eq!(
+            UpdateSanctionedAddressesError::HTTP("list returned: 404 Not Found".to_string())
+                .to_string(),
+            "list returned: 404 Not Found"
+        );
+        assert_eq!(
+            UpdateSanctionedAddressesError::DBPool("pool timed out".to_string()).to_string(),
+            "pool timed out"
+        );
+        assert_eq!(
+            UpdateSanctionedAddressesError::from(diesel::result::Error::NotFound).to_string(),
+            diesel::result::Error::NotFound.to_string()
+        );
+        assert_eq!(
+            UpdateSanctionedAddressesError::from(minreq::Error::AddressNotFound).to_string(),
+            minreq::Error::AddressNotFound.to_string()
+        );
+
+        assert_eq!(
+            UpdatePoolIdentificationDatasetError::HTTP("dataset returned: 500".to_string())
+                .to_string(),
+            "dataset returned: 500"
+        );
+        let json_error = || serde_json::from_str::<Vec<Pool>>("not json").unwrap_err();
+        assert_eq!(
+            UpdatePoolIdentificationDatasetError::from(json_error()).to_string(),
+            json_error().to_string()
+        );
+        assert_eq!(
+            UpdatePoolIdentificationDatasetError::from(minreq::Error::TooManyRedirections)
+                .to_string(),
+            minreq::Error::TooManyRedirections.to_string()
+        );
+    }
 }
