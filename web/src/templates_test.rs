@@ -20,7 +20,12 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n
 /// Renders a template and fails with the full Tera error chain if it doesn't.
 fn render(template: &str, ctx: &tera::Context) -> String {
     match tera().render(template, ctx) {
-        Ok(rendered) => rendered,
+        Ok(rendered) => {
+            if template.ends_with(".html") {
+                assert_well_formed_markup(template, &rendered);
+            }
+            rendered
+        }
         Err(e) => {
             let mut message = format!("could not render {}: {}", template, e);
             let mut source = std::error::Error::source(&e);
@@ -49,6 +54,74 @@ fn assert_is_a_page(rendered: &str) {
     );
     assert!(rendered.contains("Satoshi:99.0.0"), "the node version");
     assert!(rendered.contains("A test footer"), "the configured footer");
+}
+
+/// The elements every HTML page must open as often as it closes.
+const BALANCED_ELEMENTS: &[&str] = &[
+    "div", "span", "a", "p", "ul", "li", "table", "thead", "tbody", "tr", "th", "td", "details",
+    "summary", "strong", "h1", "h2", "h3", "h4", "h5", "h6", "dl", "dt", "dd", "ol", "nav",
+    "button", "code", "pre", "small", "em", "b", "i", "svg", "script", "style", "head", "body",
+    "html",
+];
+
+/// Checks the markup of a rendered HTML page: no tag name is followed by a
+/// quote and each element in `BALANCED_ELEMENTS` is opened as often as it is
+/// closed.
+fn assert_well_formed_markup(template: &str, rendered: &str) {
+    assert_no_tag_name_followed_by_a_quote(template, rendered);
+    for element in BALANCED_ELEMENTS {
+        let (opened, closed) = count_tags(rendered, element);
+        assert_eq!(
+            opened, closed,
+            "{} opens {} and closes {} {} elements",
+            template, opened, closed, element
+        );
+    }
+}
+
+/// Asserts that no tag is written like `<tr">`, where the stray quote makes
+/// the tag name `tr"`.
+fn assert_no_tag_name_followed_by_a_quote(template: &str, rendered: &str) {
+    for (position, _) in rendered.match_indices('<') {
+        // The '<' is ASCII, so the rest starts at a char boundary.
+        let rest = &rendered[position + 1..];
+        let name_length = rest
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        assert!(
+            name_length == 0 || !rest[name_length..].starts_with('"'),
+            "{} has the tag <{}\" with a stray quote",
+            template,
+            &rest[..name_length]
+        );
+    }
+}
+
+/// Counts the opening and closing tags of an element. Only the whole tag name
+/// counts, so `<p` doesn't match `<pre` and `<th` doesn't match `<thead`.
+fn count_tags(rendered: &str, element: &str) -> (usize, usize) {
+    let mut opened = 0;
+    let mut closed = 0;
+    for (position, _) in rendered.match_indices('<') {
+        // The '<' is ASCII, so the rest starts at a char boundary.
+        let rest = &rendered[position + 1..];
+        let (rest, is_closing) = match rest.strip_prefix('/') {
+            Some(rest) => (rest, true),
+            None => (rest, false),
+        };
+        let name_length = rest
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        if !rest[..name_length].eq_ignore_ascii_case(element) {
+            continue;
+        }
+        if is_closing {
+            closed += 1;
+        } else {
+            opened += 1;
+        }
+    }
+    (opened, closed)
 }
 
 fn block_hash_hex() -> String {

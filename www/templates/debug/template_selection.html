@@ -59,8 +59,8 @@
             <tbody>
             {% for info in infos_and_block.infos %}
                 <tr class="{% if info.selected %}fw-bold bg-light{% endif %}">
-                    <td class="text-start">{{ loop.index }}</th>
-                    <td class="text-start">{{ info.template_time | date(format="%H:%M:%S") }} UTC</th>
+                    <td class="text-start">{{ loop.index }}</td>
+                    <td class="text-start">{{ info.template_time | date(format="%H:%M:%S") }} UTC</td>
                     <td class="text-end">{{ info.count_missing }}</td>
                     <td class="text-end">{{ info.count_extra }}</td>
                     <td class="text-end">{{ info.count_extra + info.count_missing }}</td>
