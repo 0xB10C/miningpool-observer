@@ -41,8 +41,8 @@ sanctioned_addresses_url = "https://raw.githubusercontent.com/0xB10C/ofac-sancti
     # https://raw.githubusercontent.com/bitcoin-data/mining-pools/generated/pool-list.
     dataset_url = "https://raw.githubusercontent.com/bitcoin-data/mining-pools/generated/pool-list.json"
     # Valid networks for the pool identification are: "bitcoin" (i.e. mainnet),
-    # "testnet", "signet", and "regtest". Make sure to use the pool-list for the
-    # right network too.
+    # "testnet", "testnet4", "signet", and "regtest". Make sure to use the
+    # pool-list for the right network too.
     network = "bitcoin"
 
 # Prometheus Metric Server
