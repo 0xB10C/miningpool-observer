@@ -534,7 +534,17 @@ fn process(
     pools: model::SharedPoolIDData,
     pool_identification_config: PoolIdentificationConfig,
 ) {
-    let block_tx_data = processing::build_block_tx_data(bitcoin_block, block_tx_fees);
+    let block_tx_data = match processing::build_block_tx_data(bitcoin_block, block_tx_fees) {
+        Some(data) => data,
+        None => {
+            log::error!(
+                target: processing::LOG_TARGET_PROCESSING,
+                "Skipping the processing of block {}.",
+                bitcoin_block.block_hash()
+            );
+            return;
+        }
+    };
 
     // For best possible comparison we want to compare a template and a block
     // where our template was generated at the same time as the pool generated

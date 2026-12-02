@@ -613,10 +613,12 @@ pub fn build_newly_created_sanctioned_utxos(
     new_sanctioned_utxos
 }
 
+/// Builds the transaction data of a block. Returns None, and logs a processing
+/// error, when a block transaction is missing from the fee list.
 pub fn build_block_tx_data(
     block: &bitcoin::Block,
     block_tx_fees: &GetBlockTxFeesResult,
-) -> BlockTxData {
+) -> Option<BlockTxData> {
     let mut txids: HashSet<Txid> = HashSet::new();
     let mut txid_to_txinfo_map: HashMap<Txid, TxInfo> = HashMap::new();
     let mut txinfos: Vec<TxInfo> = vec![];
@@ -629,20 +631,33 @@ pub fn build_block_tx_data(
     for (i, tx) in block.txdata.iter().enumerate() {
         let txid = tx.compute_txid();
         txids.insert(txid);
+        // The fee list is the getblock verbosity 2 result. When the node omits
+        // the fee field of a transaction, the RPC crate still reads it as a fee
+        // of zero without an error. Fixing that needs a change in that crate.
+        let fee = match txid_to_fee_map.get(&txid) {
+            Some(fee) => *fee,
+            None => {
+                log_processing_error(&format!(
+                    "The block transaction {} is missing from the fee list.",
+                    txid
+                ));
+                return None;
+            }
+        };
         let tx_info = TxInfo {
             txid,
             tx: tx.clone(),
             pos: i as i32,
-            fee: txid_to_fee_map[&txid],
+            fee,
         };
         txid_to_txinfo_map.insert(txid, tx_info.clone());
         txinfos.push(tx_info);
     }
-    BlockTxData {
+    Some(BlockTxData {
         txids,
         txid_to_txinfo_map,
         txinfos,
-    }
+    })
 }
 
 pub fn build_template_tx_data(template: &GetBlockTemplateResult) -> TemplateTxData {
@@ -1143,9 +1158,10 @@ mod tests {
     use super::*;
     use crate::model::TxInfo;
     use crate::test_util::{
-        coinbase_tx, deser_tx, fake_tx, op_return_script, outpoint, reversed_txid, sanctioned_utxo,
-        script_for_address, spend_of, template, template_tx, tx_info, tx_with_vsize, ADDRESS_P2PKH,
-        ADDRESS_P2TR, ADDRESS_P2WPKH, SEQUENCE_FINAL, SEQUENCE_LOCKTIME_ONLY, SEQUENCE_RBF,
+        block, block_tx_fees, coinbase_tx, deser_tx, fake_tx, op_return_script, outpoint,
+        reversed_txid, sanctioned_utxo, script_for_address, spend_of, template, template_tx,
+        tx_info, tx_with_vsize, ADDRESS_P2PKH, ADDRESS_P2TR, ADDRESS_P2WPKH, SEQUENCE_FINAL,
+        SEQUENCE_LOCKTIME_ONLY, SEQUENCE_RBF,
     };
     use bitcoin::locktime::absolute::LockTime;
     use bitcoin::BlockHash;
@@ -2373,6 +2389,71 @@ mod tests {
             assert_eq!(set.conflicting_outpoints_txids.len(), 1);
         }
         assert_eq!(transactions.len(), 4);
+    }
+
+    #[test]
+    fn test_build_block_tx_data() {
+        let coinbase = coinbase_tx(
+            800_000,
+            b"/test/",
+            &[(625_000_000, script_for_address(ADDRESS_P2WPKH))],
+        );
+        let tx_a = child_of(&[], 100);
+        let tx_b = child_of(&[], 101);
+        let b = block(
+            vec![coinbase.clone(), tx_a.clone(), tx_b.clone()],
+            0x2000_0000,
+            1_600_000_000,
+            BlockHash::all_zeros(),
+        );
+        let fees = block_tx_fees(&[
+            (coinbase.compute_txid(), 0),
+            (tx_a.compute_txid(), 111),
+            (tx_b.compute_txid(), 222),
+        ]);
+
+        let data = build_block_tx_data(&b, &fees).unwrap();
+
+        assert_eq!(data.txinfos.len(), 3);
+        assert_eq!(data.txids.len(), 3);
+        assert_eq!(data.txid_to_txinfo_map.len(), 3);
+
+        assert_eq!(data.txinfos[0].txid, coinbase.compute_txid());
+        assert_eq!(data.txinfos[0].pos, 0);
+        assert_eq!(data.txinfos[0].fee, Amount::ZERO);
+        assert_eq!(data.txinfos[1].pos, 1);
+        assert_eq!(data.txinfos[1].fee, Amount::from_sat(111));
+        assert_eq!(data.txinfos[2].pos, 2);
+        assert_eq!(data.txinfos[2].fee, Amount::from_sat(222));
+
+        assert_eq!(
+            data.txid_to_txinfo_map[&tx_b.compute_txid()].fee,
+            Amount::from_sat(222)
+        );
+    }
+
+    #[test]
+    fn test_build_block_tx_data_with_a_missing_fee() {
+        let tx_a = child_of(&[], 100);
+        let tx_b = child_of(&[], 101);
+        let b = block(
+            vec![tx_a.clone(), tx_b.clone()],
+            0x2000_0000,
+            1_600_000_000,
+            BlockHash::all_zeros(),
+        );
+        // the fee of tx_b is missing
+        let fees = block_tx_fees(&[(tx_a.compute_txid(), 111)]);
+
+        let errors_before = metrics::ERROR_PROCESSING.get();
+        let data = build_block_tx_data(&b, &fees);
+        let errors_after = metrics::ERROR_PROCESSING.get();
+
+        // a missing fee is reported instead of crashing the daemon or
+        // assuming a fee of zero
+        assert!(data.is_none());
+        // other tests run in parallel and may log processing errors too
+        assert!(errors_after >= errors_before + 1);
     }
 
     #[test]
