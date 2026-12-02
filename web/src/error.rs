@@ -1,4 +1,5 @@
 use miningpool_observer_shared::config;
+use miningpool_observer_shared::diesel;
 use tera::Tera;
 
 use actix_web::{
@@ -9,6 +10,28 @@ use actix_web::{
 pub fn template_error(e: tera::Error) -> actix_web::Error {
     log::error!("Template Error: {}", e);
     actix_web::error::ErrorInternalServerError("Template Error")
+}
+
+/// Turns the error of a query that looks up a block hash or a txid from the
+/// URL into a response error. A visitor asking for something we don't have
+/// gets a 404: that isn't a server error. Every other error is logged and
+/// answered with a 500.
+///
+/// Only use this where a NotFound means that the requested id is unknown. A
+/// page that doesn't look up an id from the URL uses [`db_error_500`].
+pub fn db_error_404_on_not_found(e: diesel::result::Error) -> actix_web::Error {
+    match e {
+        diesel::result::Error::NotFound => actix_web::error::ErrorNotFound("Not found"),
+        e => db_error_500(e),
+    }
+}
+
+/// Logs a database error and answers it with a 500. A NotFound is a 500 too:
+/// on a page that doesn't look up an id from the URL, a missing row is a
+/// problem on our side.
+pub fn db_error_500(e: diesel::result::Error) -> actix_web::Error {
+    log::error!("Database Error: {}", e);
+    actix_web::error::ErrorInternalServerError("Database Error")
 }
 
 pub fn unauthorized<B>(res: ServiceResponse<B>) -> Result<ErrorHandlerResponse<BoxBody>> {
@@ -213,5 +236,52 @@ mod tests {
 
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_eq!(body_of(res).await, "Page not found");
+    }
+}
+
+/// The tests of the database error helpers live in their own module: the
+/// module above imports actix_web::test, which shadows the #[test] attribute.
+#[cfg(test)]
+mod db_error_tests {
+    use super::*;
+    use actix_web::http::StatusCode;
+
+    fn assert_500(e: actix_web::Error) {
+        assert_eq!(
+            e.as_response_error().status_code(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(e.to_string(), "Database Error");
+    }
+
+    #[test]
+    fn test_db_error_404_on_not_found_answers_a_missing_row_with_a_404() {
+        // A visitor asking for a block or a transaction we don't have isn't a
+        // server error.
+        let not_found = db_error_404_on_not_found(diesel::result::Error::NotFound);
+        assert_eq!(
+            not_found.as_response_error().status_code(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(not_found.to_string(), "Not found");
+    }
+
+    #[test]
+    fn test_db_error_404_on_not_found_answers_other_errors_with_a_500() {
+        assert_500(db_error_404_on_not_found(
+            diesel::result::Error::BrokenTransactionManager,
+        ));
+        assert_500(db_error_404_on_not_found(
+            diesel::result::Error::RollbackTransaction,
+        ));
+    }
+
+    #[test]
+    fn test_db_error_500_answers_every_error_with_a_500() {
+        assert_500(db_error_500(diesel::result::Error::NotFound));
+        assert_500(db_error_500(
+            diesel::result::Error::BrokenTransactionManager,
+        ));
+        assert_500(db_error_500(diesel::result::Error::RollbackTransaction));
     }
 }
