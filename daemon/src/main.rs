@@ -1114,6 +1114,28 @@ impl From<diesel::result::Error> for UpdateSanctionedAddressesError {
     }
 }
 
+/// Parses a list of sanctioned addresses. Each line holds one address.
+/// Surrounding whitespace is trimmed. Empty lines and lines that do not hold
+/// a valid Bitcoin address are skipped.
+fn parse_sanctioned_address_list(text: &str) -> Vec<shared_model::SanctionedAddress> {
+    text.lines()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| {
+            let address: Result<Address<NetworkUnchecked>, ParseError> = line.parse();
+            match address {
+                Ok(_) => Some(shared_model::SanctionedAddress {
+                    address: line.to_string(),
+                }),
+                Err(e) => {
+                    log::warn!(target: LOG_TARGET_UPDATE_SANCTIONED_ADDRESSES, "While updating sanctioned addresses: Could not parse address='{}' - skipping: {}", line, e);
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 fn update_sanctioned_addresses(
     sanctioned_addresses_url: String,
     db_pool: &db_pool::PgPool,
@@ -1136,23 +1158,7 @@ fn update_sanctioned_addresses(
         )));
     }
 
-    let addresses: Vec<shared_model::SanctionedAddress> = response
-        .as_str()?
-        .lines()
-        .map(|a| shared_model::SanctionedAddress {
-            address: a.to_string(),
-        })
-        .filter(|addr| {
-            let address: Result<Address<NetworkUnchecked>, ParseError> = addr.address.parse();
-            match address {
-                Ok(_) => true,
-                Err(e) => {
-                    log::warn!("While updating sanctioned addresses: Could not parse address='{}' - skipping: {}", addr.address, e);
-                    false
-                }
-            }
-        })
-        .collect();
+    let addresses = parse_sanctioned_address_list(response.as_str()?);
 
     log::info!(
         target: LOG_TARGET_UPDATE_SANCTIONED_ADDRESSES,
@@ -1468,4 +1474,36 @@ fn mempool_age_seconds(
         failed_requests
     );
     txid_to_seconds_in_mempool
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_sanctioned_address_list() {
+        // The list has Windows line endings, trailing spaces, empty lines and
+        // a line that is not an address.
+        let list = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2\r\n\
+                    \x20\x20bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4  \n\
+                    \n\
+                    not-a-bitcoin-address\n\
+                    3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy\n";
+
+        let addresses = parse_sanctioned_address_list(list);
+
+        assert_eq!(
+            addresses
+                .iter()
+                .map(|a| a.address.clone())
+                .collect::<Vec<String>>(),
+            vec![
+                "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2".to_string(),
+                "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4".to_string(),
+                "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy".to_string(),
+            ]
+        );
+
+        assert!(parse_sanctioned_address_list("").is_empty());
+    }
 }
