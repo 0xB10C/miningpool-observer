@@ -27,7 +27,13 @@ struct DaemonTomlConfig {
     retag_transactions: bool,
     prometheus: PrometheusConfig,
     sanctioned_addresses_url: Option<String>,
-    pool_identificatoin: Option<PoolIdentificationTomlConfig>,
+    pool_identification: Option<PoolIdentificationTomlConfig>,
+    // The section used to be spelled "pool_identificatoin". It is still read
+    // so that configuration files using the misspelled name keep working. A
+    // serde alias can't be used here: a file containing both spellings would
+    // be rejected as having a duplicate field.
+    #[serde(rename = "pool_identificatoin")]
+    pool_identification_misspelled: Option<PoolIdentificationTomlConfig>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,7 +125,12 @@ pub fn parse_daemon_config(toml_str: &str) -> Result<DaemonConfig, ConfigError> 
         sanctioned_addresses_url: config
             .sanctioned_addresses_url
             .unwrap_or(DEFAULT_SANCTIONED_ADDRESSES_URL.to_string()),
-        pool_identification: config.pool_identificatoin.unwrap_or_default().into(),
+        // The correctly spelled section takes precedence over the misspelled one.
+        pool_identification: config
+            .pool_identification
+            .or(config.pool_identification_misspelled)
+            .unwrap_or_default()
+            .into(),
     })
 }
 
