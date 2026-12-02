@@ -800,6 +800,10 @@ fn process(
     last_templates.clear();
 }
 
+/// Returns the template that differs the least from the block, meaning the
+/// template with the smallest number of missing plus extra transactions. When
+/// multiple templates differ by the same amount, the first and therefore
+/// oldest of them is returned.
 fn select_best_template_for_block(
     last_templates: &VecDeque<GetBlockTemplateResult>,
     block_txids: HashSet<Txid>,
@@ -1485,6 +1489,73 @@ fn mempool_age_seconds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{
+        fake_tx, outpoint, script_for_address, template, template_tx, ADDRESS_P2WPKH,
+        SEQUENCE_FINAL,
+    };
+    use miningpool_observer_shared::bitcoincore_rpc::bitcoin::hashes::Hash;
+    use miningpool_observer_shared::bitcoincore_rpc::bitcoin::BlockHash;
+
+    fn test_tx(n: u8) -> bitcoin::Transaction {
+        fake_tx(
+            &[outpoint(n, 0)],
+            &[(10_000, script_for_address(ADDRESS_P2WPKH))],
+            0,
+            SEQUENCE_FINAL,
+        )
+    }
+
+    fn test_template(txs: &[&bitcoin::Transaction], current_time: u64) -> GetBlockTemplateResult {
+        template(
+            txs.iter().map(|tx| template_tx(tx, 1_000)).collect(),
+            800_000,
+            current_time,
+            BlockHash::all_zeros(),
+            625_000_000,
+        )
+    }
+
+    #[test]
+    fn test_select_best_template_for_block() {
+        let tx_a = test_tx(1);
+        let tx_b = test_tx(2);
+        let tx_c = test_tx(3);
+
+        // the block contains tx_a and tx_b
+        let block_txids: HashSet<Txid> = vec![tx_a.compute_txid(), tx_b.compute_txid()]
+            .into_iter()
+            .collect();
+
+        let mut templates: VecDeque<GetBlockTemplateResult> = VecDeque::new();
+        // one extra transaction
+        templates.push_back(test_template(&[&tx_a, &tx_b, &tx_c], 1));
+        // an exact match
+        templates.push_back(test_template(&[&tx_a, &tx_b], 2));
+        // one missing transaction
+        templates.push_back(test_template(&[&tx_a], 3));
+
+        let best = select_best_template_for_block(&templates, block_txids);
+        assert_eq!(best.current_time, 2);
+    }
+
+    #[test]
+    fn test_select_best_template_for_block_prefers_the_oldest_template_on_a_tie() {
+        let tx_a = test_tx(1);
+        let tx_b = test_tx(2);
+        let tx_c = test_tx(3);
+
+        let block_txids: HashSet<Txid> = vec![tx_a.compute_txid(), tx_b.compute_txid()]
+            .into_iter()
+            .collect();
+
+        let mut templates: VecDeque<GetBlockTemplateResult> = VecDeque::new();
+        // both templates differ from the block by one transaction
+        templates.push_back(test_template(&[&tx_a, &tx_b, &tx_c], 1));
+        templates.push_back(test_template(&[&tx_a], 2));
+
+        let best = select_best_template_for_block(&templates, block_txids);
+        assert_eq!(best.current_time, 1);
+    }
 
     #[test]
     fn test_format_node_version() {
