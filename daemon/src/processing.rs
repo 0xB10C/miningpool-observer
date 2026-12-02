@@ -31,20 +31,12 @@ const VERSION_BIT_TAPROOT: u8 = 2;
 fn in_and_outputs_to_strings(raw_tx_info: &RawTxInfo) -> (Vec<String>, Vec<String>) {
     let mut output_type_counts: HashMap<OutputType, u32> = HashMap::new();
     for ot in raw_tx_info.output_infos.iter().map(|i| i.out_type) {
-        if let Some(count) = output_type_counts.clone().get(&ot) {
-            output_type_counts.insert(ot, *count + 1);
-        } else {
-            output_type_counts.insert(ot, 1);
-        }
+        *output_type_counts.entry(ot).or_insert(0) += 1;
     }
 
     let mut input_type_counts: HashMap<InputType, u32> = HashMap::new();
     for it in raw_tx_info.input_infos.iter().map(|i| i.in_type) {
-        if let Some(count) = input_type_counts.clone().get(&it) {
-            input_type_counts.insert(it, *count + 1);
-        } else {
-            input_type_counts.insert(it, 1);
-        }
+        *input_type_counts.entry(it).or_insert(0) += 1;
     }
 
     let inputs_strs: Vec<String> = input_type_counts
