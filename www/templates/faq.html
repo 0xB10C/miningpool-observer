@@ -75,7 +75,7 @@
             As this is not possible without actively capturing data from different mining pools (e.g. capturing the Stratum jobs), an assumption about template creation time is made.
         </p>
         <dl class="row">
-            {{ faq::question(id="general-template", question="How is the best template for the template to block comparison selected?")}}
+            {{ faq::question(id="general-template-selection", question="How is the best template for the template to block comparison selected?")}}
             <dd class="col-12 mb-3 ms-md-4">
                 A new block template is requested periodically via the <code>getblocktemplate</code> <abbr>RPC</abbr>, and the last block templates are kept in memory.
                 Once a new block is found, the best-fitting block template is selected for further comparison.
@@ -207,7 +207,7 @@
             
             </dd>
 
-            {{ faq::question(id="sanctioned-tx-utxos", question="How can I get notified on a Block with missing Sanctioned Transactions?")}}
+            {{ faq::question(id="sanctioned-tx-notifications", question="How can I get notified on a Block with missing Sanctioned Transactions?")}}
             <dd class="col-12 mb-3 ms-md-4">
                 There is a RSS feed for Sanctioned Transactions missing from Blocks!
                 <br>
@@ -244,7 +244,7 @@
         </dl>
     </div>
 
-    <h4 id="tx-tags" name="block-tags">Block Tags</h4>
+    <h4 id="block-tags" name="block-tags">Block Tags</h4>
     <div class="px-1 px-md-3">
         <dl class="row">
             {% for tag in BLOCK_TAG_VECTOR %}

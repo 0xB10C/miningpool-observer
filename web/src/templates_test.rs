@@ -65,10 +65,11 @@ const BALANCED_ELEMENTS: &[&str] = &[
 ];
 
 /// Checks the markup of a rendered HTML page: no tag name is followed by a
-/// quote and each element in `BALANCED_ELEMENTS` is opened as often as it is
-/// closed.
+/// quote, no id is used twice and each element in `BALANCED_ELEMENTS` is
+/// opened as often as it is closed.
 fn assert_well_formed_markup(template: &str, rendered: &str) {
     assert_no_tag_name_followed_by_a_quote(template, rendered);
+    assert_unique_ids(template, rendered);
     for element in BALANCED_ELEMENTS {
         let (opened, closed) = count_tags(rendered, element);
         assert_eq!(
@@ -94,6 +95,31 @@ fn assert_no_tag_name_followed_by_a_quote(template: &str, rendered: &str) {
             template,
             &rest[..name_length]
         );
+    }
+}
+
+/// Asserts that no two elements share an `id="..."` or `id='...'`. A link to
+/// a duplicated id lands on the first element with it.
+fn assert_unique_ids(template: &str, rendered: &str) {
+    let mut ids = std::collections::HashSet::new();
+    for (position, _) in rendered.match_indices("id=") {
+        let preceded_by_space = rendered[..position]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_whitespace());
+        let rest = &rendered[position + "id=".len()..];
+        let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            continue;
+        };
+        if !preceded_by_space {
+            continue;
+        }
+        let value = &rest[1..];
+        let Some(end) = value.find(quote) else {
+            continue;
+        };
+        let id = &value[..end];
+        assert!(ids.insert(id), "{} uses the id \"{}\" twice", template, id);
     }
 }
 
