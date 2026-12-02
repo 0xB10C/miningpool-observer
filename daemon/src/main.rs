@@ -1495,6 +1495,7 @@ mod tests {
     };
     use miningpool_observer_shared::bitcoincore_rpc::bitcoin::hashes::Hash;
     use miningpool_observer_shared::bitcoincore_rpc::bitcoin::BlockHash;
+    use std::io::Write;
 
     fn test_tx(n: u8) -> bitcoin::Transaction {
         fake_tx(
@@ -1592,5 +1593,55 @@ mod tests {
         );
 
         assert!(parse_sanctioned_address_list("").is_empty());
+    }
+
+    /// Writes `contents` into a new file and returns its path.
+    fn write_temp_file(name: &str, contents: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "miningpool-observer-test-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(contents.as_bytes()).unwrap();
+        path
+    }
+
+    #[test]
+    fn test_get_user_pass_with_a_cookie_file() {
+        let path = write_temp_file("cookie", "__cookie__:somepassword");
+        let (user, pass) = get_user_pass(&Auth::CookieFile(path.clone())).unwrap();
+        assert_eq!(user, Some("__cookie__".to_string()));
+        assert_eq!(pass, Some("somepassword".to_string()));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn test_get_user_pass_with_a_colon_in_the_password() {
+        let path = write_temp_file("cookie-colon", "user:pa:ss");
+        let (user, pass) = get_user_pass(&Auth::CookieFile(path.clone())).unwrap();
+        assert_eq!(user, Some("user".to_string()));
+        assert_eq!(pass, Some("pa:ss".to_string()));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn test_get_user_pass_with_a_cookie_file_without_a_colon() {
+        let path = write_temp_file("cookie-broken", "nocolon");
+        assert!(get_user_pass(&Auth::CookieFile(path.clone())).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn test_get_user_pass_with_user_and_password() {
+        let (user, pass) =
+            get_user_pass(&Auth::UserPass("user".to_string(), "pass".to_string())).unwrap();
+        assert_eq!(user, Some("user".to_string()));
+        assert_eq!(pass, Some("pass".to_string()));
+    }
+
+    #[test]
+    fn test_get_user_pass_without_auth() {
+        assert_eq!(get_user_pass(&Auth::None).unwrap(), (None, None));
     }
 }
