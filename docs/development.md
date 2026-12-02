@@ -20,8 +20,8 @@ This requires [scour](https://github.com/scour-project/scour) to be installed.
 
 ## Testing
 
-On NixOS, the compiler and the PostgreSQL client library are available through
-`nix-shell -p gcc postgresql`.
+On NixOS, the compiler, the PostgreSQL client library, and cargo-mutants are
+available through `nix-shell -p gcc postgresql cargo-mutants`.
 
 Run the unit and integration tests with:
 
@@ -44,3 +44,22 @@ contrib/test-db.sh stop
 
 Don't shorten the first line to `eval "$(contrib/test-db.sh start)"`: if the
 start fails, that still succeeds and the database tests are silently skipped.
+
+### Mutation testing
+
+[cargo-mutants](https://mutants.rs) changes small pieces of the code and checks
+that at least one test fails. Mutants that no test catches point at missing
+tests. The configuration in `.cargo/mutants.toml` skips code that can't run
+without a Bitcoin Core node, and database code, because the mutation testing
+workflow has no database and the database tests skip themselves there.
+
+```
+cargo mutants -p miningpool_observer_shared
+cargo mutants -p miningpool-observer-daemon
+cargo mutants -p miningpool-observer-web
+```
+
+Results are written to `mutants.out/`. cargo-mutants builds each mutant in a
+copy of the source tree under `$TMPDIR`. If `/tmp` lives in memory, point
+`TMPDIR` at a directory on disk and limit `--jobs`, otherwise the parallel
+builds can run the machine out of memory.
