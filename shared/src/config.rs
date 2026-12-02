@@ -1,4 +1,5 @@
 use std::convert::TryFrom;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::{env, error, fmt, fs, io};
@@ -103,10 +104,41 @@ pub fn load_daemon_config() -> Result<DaemonConfig, ConfigError> {
     parse_daemon_config(&config_string)
 }
 
+/// Replaces a leading `~` in a path with the given home directory. A path that
+/// doesn't start with a `~` is returned unchanged, and so is a path like
+/// `~user/.bitcoin`, where the `~` refers to the home directory of another
+/// user.
+fn expand_home_with(path: PathBuf, home: Option<OsString>) -> PathBuf {
+    let home = match home {
+        Some(home) => PathBuf::from(home),
+        // Without a home directory there is nothing to expand the `~` to.
+        None => return path,
+    };
+
+    // Paths that aren't valid UTF-8 are left alone.
+    let path_str = path.to_str().map(str::to_string);
+    match path_str {
+        Some(p) if p == "~" => home,
+        Some(p) if p.starts_with("~/") => home.join(&p["~/".len()..]),
+        _ => path,
+    }
+}
+
+/// Parses a daemon configuration. A leading `~` in the rpc_cookie_file path is
+/// replaced with the home directory taken from the `HOME` environment
+/// variable.
 pub fn parse_daemon_config(toml_str: &str) -> Result<DaemonConfig, ConfigError> {
+    parse_daemon_config_with_home(toml_str, env::var_os("HOME"))
+}
+
+fn parse_daemon_config_with_home(
+    toml_str: &str,
+    home: Option<OsString>,
+) -> Result<DaemonConfig, ConfigError> {
     let config: DaemonTomlConfig = toml::from_str(toml_str)?;
 
     let rpc_auth: Auth = if let Some(rpc_cookie_file) = config.rpc_cookie_file {
+        let rpc_cookie_file = expand_home_with(rpc_cookie_file, home);
         if !rpc_cookie_file.exists() {
             return Err(ConfigError::CookieFileDoesNotExist);
         }
@@ -465,6 +497,112 @@ mod tests {
             Auth::CookieFile(path) => assert_eq!(path, cookie_file.path),
             other => panic!("expected a cookie file auth, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn expand_home_replaces_a_leading_tilde() {
+        let home = Some(OsString::from("/home/test"));
+        assert_eq!(
+            expand_home_with(PathBuf::from("~/.bitcoin/.cookie"), home.clone()),
+            PathBuf::from("/home/test/.bitcoin/.cookie")
+        );
+        assert_eq!(
+            expand_home_with(PathBuf::from("~"), home.clone()),
+            PathBuf::from("/home/test")
+        );
+        assert_eq!(
+            expand_home_with(PathBuf::from("~/"), home),
+            PathBuf::from("/home/test")
+        );
+    }
+
+    #[test]
+    fn expand_home_leaves_other_paths_alone() {
+        let home = Some(OsString::from("/home/test"));
+        // A `~` that isn't at the start of the path and a `~user` path, where
+        // the `~` refers to the home directory of another user, are not
+        // expanded.
+        for path in [
+            "/etc/bitcoin/.cookie",
+            ".bitcoin/.cookie",
+            "~foo/.bitcoin/.cookie",
+            "~foo",
+            "/home/~/.cookie",
+            "",
+        ]
+        .iter()
+        {
+            assert_eq!(
+                expand_home_with(PathBuf::from(path), home.clone()),
+                PathBuf::from(path),
+                "{}",
+                path
+            );
+        }
+    }
+
+    #[test]
+    fn expand_home_without_a_home_directory_leaves_the_path_alone() {
+        assert_eq!(
+            expand_home_with(PathBuf::from("~/.bitcoin/.cookie"), None),
+            PathBuf::from("~/.bitcoin/.cookie")
+        );
+    }
+
+    /// A directory in the temporary directory that is removed again, with its
+    /// contents, when it goes out of scope. Used as a stand-in for a home
+    /// directory.
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new() -> TempDir {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let path = env::temp_dir().join(format!(
+                "miningpool-observer-test-home-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::SeqCst)
+            ));
+            fs::create_dir(&path).expect("we should be able to create a temp directory");
+            TempDir { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn daemon_config_with_a_cookie_file_below_a_tilde_uses_it() {
+        // The home directory is passed in rather than taken from HOME, so the
+        // test neither depends on nor writes to the real home directory.
+        let home = TempDir::new();
+        let path = home.path.join(".cookie");
+        fs::write(&path, b"__cookie__:password")
+            .expect("we should be able to write to the temp directory");
+
+        let config = daemon_config_with(r#"rpc_cookie_file = "~/.cookie""#);
+        let parsed =
+            parse_daemon_config_with_home(&config, Some(home.path.clone().into_os_string()));
+
+        match parsed.expect("the daemon config should parse").rpc_auth {
+            Auth::CookieFile(cookie_file) => assert_eq!(cookie_file, path),
+            other => panic!("expected a cookie file auth, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn daemon_config_with_a_cookie_file_below_a_tilde_but_no_home_is_rejected() {
+        // Without a home directory the `~` stays as it is, and there is no
+        // directory called `~` holding a cookie file.
+        let config = daemon_config_with(r#"rpc_cookie_file = "~/.cookie""#);
+        assert!(matches!(
+            parse_daemon_config_with_home(&config, None),
+            Err(ConfigError::CookieFileDoesNotExist)
+        ));
     }
 
     #[test]
