@@ -3,8 +3,12 @@
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
 use miningpool_observer_shared::chrono::NaiveDateTime;
 use miningpool_observer_shared::config::WebSiteConfig;
+use miningpool_observer_shared::db_pool;
 use miningpool_observer_shared::diesel::pg::PgConnection;
 use miningpool_observer_shared::diesel::prelude::*;
+use miningpool_observer_shared::diesel::r2d2::{
+    self, ConnectionManager, CustomizeConnection, Pool,
+};
 use miningpool_observer_shared::model::{
     Block, DebugTemplateSelectionInfo, NewBlock, SanctionedUtxoScanInfo, Transaction,
     TransactionOnlyInBlock, TransactionOnlyInTemplate,
@@ -216,26 +220,53 @@ pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("../migrations/");
 /// The connection is in a test transaction: nothing a test writes is committed
 /// and tests don't see each others writes.
 pub fn test_conn() -> Option<PgConnection> {
-    let url = match std::env::var("TEST_DATABASE_URL") {
-        Ok(url) => url,
+    let url = match test_database_url() {
+        Some(url) => url,
+        None => return None,
+    };
+    run_migrations_once(&url);
+
+    let mut conn =
+        PgConnection::establish(&url).expect("should be able to connect to TEST_DATABASE_URL");
+    conn.begin_test_transaction()
+        .expect("should be able to start a test transaction");
+    Some(conn)
+}
+
+static MIGRATIONS_RUN: std::sync::Once = std::sync::Once::new();
+
+/// The key of the PostgreSQL advisory lock held while running the migrations.
+const MIGRATIONS_LOCK: i64 = 7265391;
+
+/// The URL of the test database. Returns None and prints a note when
+/// TEST_DATABASE_URL isn't set.
+///
+/// Panics instead when REQUIRE_TEST_DATABASE is set to something non-empty, so
+/// a run that is meant to test against a database can't skip the tests
+/// quietly.
+fn test_database_url() -> Option<String> {
+    match std::env::var("TEST_DATABASE_URL") {
+        Ok(url) => Some(url),
         Err(_) => {
             if std::env::var("REQUIRE_TEST_DATABASE").is_ok_and(|v| !v.is_empty()) {
                 panic!(
-                    "REQUIRE_TEST_DATABASE is set, but TEST_DATABASE_URL isn't: set it to a \
-                     PostgreSQL database the tests may migrate"
+                    "TEST_DATABASE_URL isn't set, but REQUIRE_TEST_DATABASE is: \
+                     the database tests can't be skipped"
                 );
             }
             println!("skipped: TEST_DATABASE_URL not set");
-            return None;
+            None
         }
-    };
+    }
+}
 
-    // The migrations only need to run once per test binary. Running them from
-    // multiple threads at the same time can fail. The advisory lock does the
-    // same for several test binaries started at once against one database.
+/// The migrations only need to run once per test binary. Running them from
+/// multiple threads at the same time can fail. The advisory lock does the same
+/// for several test binaries started at once against one database.
+fn run_migrations_once(url: &str) {
     MIGRATIONS_RUN.call_once(|| {
         let mut conn =
-            PgConnection::establish(&url).expect("should be able to connect to TEST_DATABASE_URL");
+            PgConnection::establish(url).expect("should be able to connect to TEST_DATABASE_URL");
         miningpool_observer_shared::diesel::sql_query(format!(
             "SELECT pg_advisory_lock({})",
             MIGRATIONS_LOCK
@@ -251,18 +282,45 @@ pub fn test_conn() -> Option<PgConnection> {
         .execute(&mut conn)
         .expect("should be able to release the migrations lock");
     });
-
-    let mut conn =
-        PgConnection::establish(&url).expect("should be able to connect to TEST_DATABASE_URL");
-    conn.begin_test_transaction()
-        .expect("should be able to start a test transaction");
-    Some(conn)
 }
 
-static MIGRATIONS_RUN: std::sync::Once = std::sync::Once::new();
+/// A connection pool for the database in TEST_DATABASE_URL, with the
+/// migrations applied, for the request handlers. Returns None and prints a
+/// note when the variable isn't set, so the tests using it can skip
+/// themselves.
+///
+/// The pool holds a single connection, which is in a test transaction like
+/// the one [`test_conn`] returns: what a test or a handler writes through the
+/// pool is never committed, and the test sees its own writes in the handlers.
+/// The handlers use one connection at a time, so one is enough, and the test
+/// database is shared with other test runs.
+pub fn test_pool() -> Option<db_pool::PgPool> {
+    let url = match test_database_url() {
+        Some(url) => url,
+        None => return None,
+    };
+    run_migrations_once(&url);
+    let pool = Pool::builder()
+        .max_size(1)
+        // A handler that waits for a second connection fails instead of
+        // hanging the test for the default 30 seconds.
+        .connection_timeout(std::time::Duration::from_secs(5))
+        .connection_customizer(Box::new(TestTransaction))
+        .build(ConnectionManager::<PgConnection>::new(url))
+        .expect("should be able to build a connection pool");
+    Some(pool)
+}
 
-/// The key of the PostgreSQL advisory lock held while running the migrations.
-const MIGRATIONS_LOCK: i64 = 7265391;
+/// Starts a test transaction on each connection the pool opens.
+#[derive(Debug)]
+struct TestTransaction;
+
+impl CustomizeConnection<PgConnection, r2d2::Error> for TestTransaction {
+    fn on_acquire(&self, conn: &mut PgConnection) -> Result<(), r2d2::Error> {
+        conn.begin_test_transaction()
+            .map_err(r2d2::Error::QueryError)
+    }
+}
 
 /// A block to insert into the database. Has the same values as
 /// [`block_fixture`], but no id: the database assigns that.
