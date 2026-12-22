@@ -16,6 +16,7 @@ rpc_port = 8332
 # Use either the RPC .cookie file or the rpc_user and rpc_password!
 #
 # Path to the Bitcoin Core RPC .cookie file
+# A leading "~" is replaced with the home directory.
 # rpc_cookie_file = "~/.bitcoin/.cookie"
 #
 # OR
@@ -41,8 +42,8 @@ sanctioned_addresses_url = "https://raw.githubusercontent.com/0xB10C/ofac-sancti
     # https://raw.githubusercontent.com/bitcoin-data/mining-pools/generated/pool-list.
     dataset_url = "https://raw.githubusercontent.com/bitcoin-data/mining-pools/generated/pool-list.json"
     # Valid networks for the pool identification are: "bitcoin" (i.e. mainnet),
-    # "testnet", "signet", and "regtest". Make sure to use the pool-list for the
-    # right network too.
+    # "testnet", "testnet4", "signet", and "regtest". Make sure to use the
+    # pool-list for the right network too.
     network = "bitcoin"
 
 # Prometheus Metric Server
