@@ -24,7 +24,7 @@
     <p>
         <span class="text-danger">This is a debug page.</span>
         It lists per block information about the template selection process.
-        For more information about the template selection methodology see <a href="{{CONFIG.base_url}}/faq#general-template">FAQ: Methodology - How is the best template for the template to block comparison selected?</a>
+        For more information about the template selection methodology see <a href="{{CONFIG.base_url}}/faq#general-template-selection">FAQ: Methodology - How is the best template for the template to block comparison selected?</a>
     </p>
 
     {% for infos_and_block in template_selection_infos %}
@@ -59,8 +59,8 @@
             <tbody>
             {% for info in infos_and_block.infos %}
                 <tr class="{% if info.selected %}fw-bold bg-light{% endif %}">
-                    <td class="text-start">{{ loop.index }}</th>
-                    <td class="text-start">{{ info.template_time | date(format="%H:%M:%S") }} UTC</th>
+                    <td class="text-start">{{ loop.index }}</td>
+                    <td class="text-start">{{ info.template_time | date(format="%H:%M:%S") }} UTC</td>
                     <td class="text-end">{{ info.count_missing }}</td>
                     <td class="text-end">{{ info.count_extra }}</td>
                     <td class="text-end">{{ info.count_extra + info.count_missing }}</td>
